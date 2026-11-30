@@ -7,8 +7,15 @@
   <meta name="robots" content="noindex">
   <title>Kantine</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect x='2' y='6' width='28' height='20' rx='3' fill='%23f3c43a'/><circle cx='2' cy='16' r='4' fill='%23e4eae5'/><circle cx='30' cy='16' r='4' fill='%23e4eae5'/></svg>">
+  <script>
+    // Darstellung vor dem ersten Zeichnen setzen (kein Aufblitzen)
+    try {
+      const s = JSON.parse(localStorage.getItem("kantine.settings") || "{}");
+      if (s.theme && s.theme !== "auto") document.documentElement.dataset.theme = s.theme;
+      if (s.large) document.documentElement.dataset.size = "large";
+    } catch {}
+  </script>
   <link rel="preload" href="fonts/big-shoulders.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="preload" href="fonts/schibsted.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -28,12 +35,16 @@
 
   <section id="main" hidden>
     <header class="top">
-      <div>
-        <h1 class="sign small">Kantine</h1>
-        <p id="hello" class="lede"></p>
-      </div>
-      <button id="logout" class="quiet">Abmelden</button>
+      <h1 class="sign small">Kantine</h1>
+      <button id="open-settings" class="icon" aria-label="Einstellungen" title="Einstellungen">
+        <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M3 6h11.2a3 3 0 0 1 5.6 0H21v2h-1.2a3 3 0 0 1-5.6 0H3V6Zm14 2a1 1 0 1 0 0-2 1 1 0 0 0 0 2ZM3 16h1.2a3 3 0 0 1 5.6 0H21v2H9.8a3 3 0 0 1-5.6 0H3v-2Zm4 2a1 1 0 1 0 0-2 1 1 0 0 0 0 2Z"/></svg>
+      </button>
     </header>
+    <div class="intro">
+      <p id="hello"></p>
+      <p id="next"></p>
+      <p id="week-sum"></p>
+    </div>
 
     <nav id="weeks" aria-label="Tag wählen"></nav>
 
@@ -42,11 +53,56 @@
       <p id="day-info"></p>
       <ol id="dishes"></ol>
     </div>
+  </section>
 
-    <details class="legend">
-      <summary>Allergene</summary>
+  <section id="settings" hidden aria-labelledby="settings-title">
+    <header class="top">
+      <h1 id="settings-title" class="sign small">Einstellungen</h1>
+      <button id="close-settings" class="quiet">Fertig</button>
+    </header>
+
+    <div class="group">
+      <h2>Konto</h2>
+      <p id="account"></p>
+      <div class="row"><span>Abmelden auf diesem Gerät</span><button id="logout" class="alarm">Abmelden</button></div>
+    </div>
+
+    <div class="group">
+      <h2>Speiseplan</h2>
+      <label class="row"><span>Allergene anzeigen</span><input type="checkbox" class="switch" data-setting="allergens"></label>
+      <label class="row"><span>Ausverkaufte Menüs ausblenden</span><input type="checkbox" class="switch" data-setting="hideSoldOut"></label>
+      <div class="key" aria-hidden="true">
+        <p><span class="mk side"></span>Suppe, Vorspeise und Dessert</p>
+        <p><span class="mk main"></span>Hauptspeise</p>
+      </div>
+    </div>
+
+    <div class="group">
+      <h2>Bestellen</h2>
+      <label class="row"><span>Ohne Rückfrage bestellen<small>Stornieren fragt trotzdem nach.</small></span><input type="checkbox" class="switch" data-setting="quickOrder"></label>
+      <div class="row"><span>Diesen Monat<small id="month-sum">Bestellte Menüs und Betrag für die Lohnverrechnung.</small></span><button id="load-month">Anzeigen</button></div>
+    </div>
+
+    <div class="group">
+      <h2>Darstellung</h2>
+      <div class="row"><span>Farben</span>
+        <div class="seg" role="radiogroup" aria-label="Farben" data-setting="theme">
+          <button role="radio" data-value="auto">Automatisch</button><button role="radio" data-value="light">Hell</button><button role="radio" data-value="dark">Dunkel</button>
+        </div>
+      </div>
+      <label class="row"><span>Große Schrift</span><input type="checkbox" class="switch" data-setting="large"></label>
+    </div>
+
+    <div class="group" id="allergen-group">
+      <h2>Allergene</h2>
       <dl id="allergens"></dl>
-    </details>
+    </div>
+
+    <div class="group">
+      <h2>Daten</h2>
+      <div class="row"><span>Zwischenspeicher leeren<small>Speiseplan und Einstellungen von Bessa neu laden.</small></span><button id="clear-cache">Leeren</button></div>
+      <p class="fine">Inoffizielle Oberfläche. Alle Daten kommen von Bessa. Es wird nur geladen, was gerade angezeigt wird.</p>
+    </div>
   </section>
 
   <div id="toast" role="status" hidden></div>

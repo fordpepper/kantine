@@ -2,8 +2,11 @@
 
 const C = window.KANTINE;
 const API = C.proxy.replace(/\/$/, "") + "/v1";
-const CANTEEN = 7;                 // Bessa order type "Kantine"
+const CANTEEN = 7;                 // Bessa-Bestellart "Kantine"
 const DEAD = [2, 3, 6, 7, 9];      // abgebrochen, fehlgeschlagen, abgelaufen, abgelehnt, storniert
+const META_TTL = 24 * 3600e3;      // Abholzeiten und Fristen: einmal am Tag laden
+const MENU_TTL = 15 * 60e3;        // Speiseplan eines Tages: höchstens alle 15 Minuten
+const DAYS_TTL = 5 * 60e3;         // Tagesliste beim Zurückkehren zur Seite
 
 const ALLERGENS = {
   A: "Glutenhaltiges Getreide", B: "Krebstiere", C: "Eier", D: "Fisch", E: "Erdnüsse",
@@ -20,21 +23,28 @@ function el(tag, attrs, ...kids) {
     else if (k === "class") e.className = v;
     else e.setAttribute(k, v === true ? "" : v);
   }
-  e.append(...kids.flat().filter((k) => k != null && k !== false));
+  e.append(...kids.flat().filter((k) => k != null && k !== false && k !== ""));
   return e;
 }
 
+// ---------- Speicher ----------
+const store = {
+  get(k, fallback = null) { try { return JSON.parse(localStorage.getItem("kantine." + k)) ?? fallback; } catch { return fallback; } },
+  set(k, v) { try { localStorage.setItem("kantine." + k, JSON.stringify(v)); } catch {} },
+  del(k) { localStorage.removeItem("kantine." + k); },
+};
+
+const DEFAULTS = { allergens: true, hideSoldOut: false, quickOrder: false, theme: "auto", large: false };
+const settings = { ...DEFAULTS, ...store.get("settings", {}) };
+
 const state = {
   token: localStorage.getItem("kantine.token"),
-  user: null,
+  meta: null,       // {user, slots, cfg, at}
   days: [],         // [{date, orders}]
-  slots: {},        // ISO-Wochentag -> {from, to}
-  cfg: null,        // Kantinen-Einstellungen (Fristen)
-  menus: {},        // date -> Promise<items>
   current: null,
   ask: null,        // {id, kind: "order" | "cancel"}
   busy: false,
-  stamp: null,      // Artikel-ID, die gerade bestellt wurde
+  stamp: null,
   loadedAt: 0,
 };
 
@@ -42,20 +52,22 @@ const state = {
 const euro = new Intl.NumberFormat("de-AT", { style: "currency", currency: "EUR" });
 const parseDate = (s) => { const [y, m, d] = s.split("-").map(Number); return new Date(y, m - 1, d); };
 const dayKey = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-const clock = (d) => d.toLocaleTimeString("de-AT", { hour: "2-digit", minute: "2-digit" }) + " Uhr";
+const hhmm = (d) => d.toLocaleTimeString("de-AT", { hour: "2-digit", minute: "2-digit" });
 const longDate = (d) => d.toLocaleDateString("de-AT", { weekday: "long", day: "numeric", month: "long" });
 const shortWd = (d) => d.toLocaleDateString("de-AT", { weekday: "short" }).replace(".", "");
+const weekday = (d) => d.toLocaleDateString("de-AT", { weekday: "long" });
 function monday(d) { const m = new Date(d); m.setHours(0, 0, 0, 0); m.setDate(m.getDate() - ((m.getDay() + 6) % 7)); return m; }
 function isoWeek(d) {
   const t = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
   t.setUTCDate(t.getUTCDate() + 4 - (t.getUTCDay() || 7));
   return Math.ceil(((t - Date.UTC(t.getUTCFullYear(), 0, 1)) / 864e5 + 1) / 7);
 }
+const dayDiff = (d) => Math.round((parseDate(dayKey(d)) - parseDate(dayKey(new Date()))) / 864e5);
 function relDay(d) {
-  const diff = Math.round((parseDate(dayKey(d)) - parseDate(dayKey(new Date()))) / 864e5);
+  const diff = dayDiff(d);
   if (diff === 0) return "heute";
   if (diff === 1) return "morgen";
-  if (diff < 7) return d.toLocaleDateString("de-AT", { weekday: "long" });
+  if (diff > 1 && diff < 7) return weekday(d);
   return longDate(d);
 }
 
@@ -63,7 +75,8 @@ function relDay(d) {
 class ApiError extends Error {}
 
 async function api(path, opts = {}) {
-  const headers = { "Content-Type": "application/json", "Accept-Language": "de" };
+  const headers = { "Accept-Language": "de" };
+  if (opts.body) headers["Content-Type"] = "application/json";
   if (state.token) headers.Authorization = "Token " + state.token;
   let res;
   try {
@@ -142,68 +155,105 @@ $("#logout").addEventListener("click", () => {
   logout();
 });
 
+function clearCache() {
+  for (const k of Object.keys(localStorage)) if (k.startsWith("kantine.menu.") || k === "kantine.meta") localStorage.removeItem(k);
+}
+
 function logout(msg) {
   state.token = null;
-  state.user = null;
-  state.menus = {};
+  state.meta = null;
   state.current = null;
-  localStorage.removeItem("kantine.token");
-  $("#main").hidden = true;
-  $("#login").hidden = false;
+  store.del("token");
+  clearCache();
+  show("login");
   const err = $("#login-error");
   err.textContent = msg || "";
   err.hidden = !msg;
 }
 
+function show(id) {
+  for (const s of ["login", "main", "settings"]) $("#" + s).hidden = s !== id;
+  window.scrollTo(0, 0);
+}
+
 // ---------- Daten ----------
+async function loadMeta(force) {
+  const cached = store.get("meta");
+  if (!force && cached && Date.now() - cached.at < META_TTL) return cached;
+  const [user, slots, conf] = await Promise.all([
+    api("/auth/user/"),
+    all(`/venues/${C.venue}/menu/order/slots/?order_type=${CANTEEN}`),
+    api(`/venues/${C.venue}/config/`),
+  ]);
+  const byDay = {};
+  for (const s of slots) {
+    const cur = byDay[s.weekday];
+    if (!cur || s.from_hour < cur.from) byDay[s.weekday] = { from: s.from_hour, to: s.to_hour };
+  }
+  const c = conf.configurations.find((x) => x.type === CANTEEN) || {};
+  const meta = {
+    at: Date.now(),
+    user: { first_name: user.first_name, last_name: user.last_name, email: user.email },
+    slots: byDay,
+    cfg: {
+      preorder_delta: c.preorder_delta ?? 3600,
+      cancellation_cutoff: c.cancellation_cutoff ?? 3600,
+      allow_cancel: c.allow_cancel !== false,
+    },
+  };
+  store.set("meta", meta);
+  return meta;
+}
+
 async function start() {
-  $("#login").hidden = true;
-  $("#main").hidden = false;
+  show("main");
   $("#day-title").textContent = "";
   $("#day-info").textContent = "Speiseplan wird geladen …";
   $("#dishes").replaceChildren();
   try {
-    const [user, slots, conf] = await Promise.all([
-      api("/auth/user/"),
-      all(`/venues/${C.venue}/menu/order/slots/?order_type=${CANTEEN}`),
-      api(`/venues/${C.venue}/config/`),
-    ]);
-    state.user = user;
-    $("#hello").textContent = `Mahlzeit, ${user.first_name}!`;
-    state.slots = {};
-    for (const s of slots) {
-      const cur = state.slots[s.weekday];
-      if (!cur || s.from_hour < cur.from) state.slots[s.weekday] = { from: s.from_hour, to: s.to_hour };
-    }
-    state.cfg = conf.configurations.find((c) => c.type === CANTEEN);
+    state.meta = await loadMeta();
     await loadDays();
   } catch (x) {
     if (!state.token) return;
     $("#day-info").textContent = x.message;
-    $("#dishes").replaceChildren(el("li", { class: "empty" },
-      el("button", { onclick: start }, "Nochmal versuchen")));
+    $("#dishes").replaceChildren(el("li", { class: "empty" }, el("button", { onclick: start }, "Nochmal versuchen")));
   }
 }
 
 async function loadDays() {
   const days = await all(`/venues/${C.venue}/menu/dates/`);
-  days.sort((a, b) => a.date.localeCompare(b.date));
-  state.days = days;
-  state.menus = {};
+  // Nur das Nötigste behalten
+  state.days = days.map((d) => ({
+    date: d.date,
+    orders: (d.orders || []).map((o) => ({
+      id: o.id, order_state: o.order_state, total: o.total,
+      items: o.items.map((i) => ({ article: i.article, name: i.name })),
+    })),
+  })).sort((a, b) => a.date.localeCompare(b.date));
   state.loadedAt = Date.now();
-  if (!days.some((d) => d.date === state.current)) state.current = pickDay();
-  for (const d of days) menu(d.date).catch(() => {}); // im Hintergrund vorladen
+  pruneMenus();
+  if (!state.days.some((d) => d.date === state.current)) state.current = pickDay();
   render();
 }
 
-function menu(date) {
-  if (!state.menus[date]) {
-    state.menus[date] = all(`/venues/${C.venue}/menu/${CANTEEN}/${date}/`)
-      .then((cats) => cats.flatMap((c) => c.items || []));
-    state.menus[date].catch(() => delete state.menus[date]);
-  }
-  return state.menus[date];
+// Speiseplan eines Tages: aus dem Zwischenspeicher, sonst (oder wenn veraltet) von Bessa
+async function menu(date, force) {
+  const cached = store.get("menu." + date);
+  if (!force && cached && Date.now() - cached.at < MENU_TTL) return cached.items;
+  const cats = await all(`/venues/${C.venue}/menu/${CANTEEN}/${date}/`);
+  const items = cats.flatMap((c) => c.items || []).map((i) => ({
+    id: i.id, name: i.name, description: i.description, price: i.price, vat: i.vat,
+    amount_tracking: i.amount_tracking, available_amount: i.available_amount,
+  }));
+  store.set("menu." + date, { at: Date.now(), items });
+  return items;
 }
+function pruneMenus() {
+  const keep = new Set(state.days.map((d) => "kantine.menu." + d.date));
+  for (const k of Object.keys(localStorage)) if (k.startsWith("kantine.menu.") && !keep.has(k)) localStorage.removeItem(k);
+}
+
+const active = (day) => (day?.orders || []).filter((o) => !DEAD.includes(o.order_state));
 
 // Heute, solange die eigene Bestellung noch abgeholt werden kann; sonst der nächste bestellbare Tag.
 function pickDay() {
@@ -215,19 +265,17 @@ function pickDay() {
   return (open || state.days.find((d) => d.date >= today) || state.days[0])?.date ?? null;
 }
 
-const active = (day) => (day?.orders || []).filter((o) => !DEAD.includes(o.order_state));
-
 // Abholzeit und Fristen für einen Tag
 function times(date) {
   const d = parseDate(date);
-  const s = state.slots[d.getDay() || 7];
-  if (!s || !state.cfg) return null;
+  const s = state.meta?.slots[d.getDay() || 7];
+  if (!s) return null;
   const at = (hms) => { const [h, m] = hms.split(":").map(Number); const x = new Date(d); x.setHours(h, m, 0, 0); return x; };
-  const start = at(s.from), end = at(s.to);
+  const start = at(s.from), end = at(s.to), cfg = state.meta.cfg;
   return {
     start, end,
-    orderUntil: new Date(start - state.cfg.preorder_delta * 1000),
-    cancelUntil: new Date(start - state.cfg.cancellation_cutoff * 1000),
+    orderUntil: new Date(start - cfg.preorder_delta * 1000),
+    cancelUntil: new Date(start - cfg.cancellation_cutoff * 1000),
   };
 }
 
@@ -267,19 +315,69 @@ function courses(text) {
     }
     found.forEach((de, i) => out.push({ de: tidy(de), al: i === found.length - 1 ? c.al : "" }));
   }
-  return out.filter((c) => c.de);
+  const list = out.filter((c) => c.de);
+  // Hauptspeise: bei drei oder mehr Gängen die mittleren, sonst der erste
+  list.forEach((c, i) => { c.main = list.length >= 3 ? i > 0 && i < list.length - 1 : i === 0; });
+  return list;
 }
 
 function dishName(raw) {
-  const m = raw.match(/^(M\d+)\s+(.*)$/);
-  if (m) return { no: m[1], name: m[2] };
+  const m = raw.match(/^M(\d+)\s+(.*)$/);
+  if (m) return { no: "M" + m[1], name: m[2] };
   return { no: "", name: raw.replace(/^KNAPP\s*-\s*/i, "") };
 }
+const fullName = (raw) => { const n = dishName(raw); return n.no ? `${n.no} ${n.name}` : n.name; };
 
 // ---------- Darstellung ----------
+function applySettings() {
+  const root = document.documentElement;
+  if (settings.theme === "auto") delete root.dataset.theme; else root.dataset.theme = settings.theme;
+  if (settings.large) root.dataset.size = "large"; else delete root.dataset.size;
+  root.classList.toggle("no-allergens", !settings.allergens);
+  const bg = getComputedStyle(root).getPropertyValue("--tile").trim();
+  document.querySelector('meta[name="theme-color"]').setAttribute("content", bg);
+  for (const input of document.querySelectorAll("[data-setting].switch")) input.checked = !!settings[input.dataset.setting];
+  for (const seg of document.querySelectorAll(".seg[data-setting]")) {
+    for (const b of seg.querySelectorAll("button")) b.setAttribute("aria-checked", String(b.dataset.value === settings[seg.dataset.setting]));
+  }
+}
+
 function render() {
+  renderIntro();
   renderWeeks();
   renderDay();
+}
+
+function renderIntro() {
+  const u = state.meta?.user;
+  if (!u) return;
+  const h = new Date().getHours();
+  const hello = h < 5 ? "Gute Nacht" : h < 10 ? "Guten Morgen" : h < 14 ? "Mahlzeit" : h < 18 ? "Guten Tag" : "Guten Abend";
+  $("#hello").textContent = `${hello}, ${u.first_name}!`;
+
+  // Nächstes Essen
+  const now = new Date();
+  const next = state.days.find((d) => { const t = times(d.date); return active(d).length && (!t || now < t.end); });
+  const nextEl = $("#next");
+  nextEl.replaceChildren();
+  if (next) {
+    const t = times(next.date);
+    const names = active(next).flatMap((o) => o.items.map((i) => fullName(i.name))).join(" und ");
+    const when = relDay(parseDate(next.date));
+    nextEl.append(`${when[0].toUpperCase() + when.slice(1)} gibt es `, el("strong", {}, names),
+      t ? `, abholen ab ${hhmm(t.start)} Uhr.` : ".");
+  } else {
+    const open = state.days.some((d) => { const t = times(d.date); return t && now < t.orderUntil; });
+    nextEl.textContent = open ? "Für die nächsten Tage ist noch nichts bestellt." : "Gerade ist nichts bestellt.";
+  }
+
+  // Diese Woche
+  const mon = monday(now);
+  const from = dayKey(mon), to = dayKey(new Date(mon.getFullYear(), mon.getMonth(), mon.getDate() + 6));
+  const week = state.days.filter((d) => d.date >= from && d.date <= to).flatMap(active);
+  const sum = week.reduce((s, o) => s + Number(o.total), 0);
+  const n = week.reduce((s, o) => s + o.items.length, 0);
+  $("#week-sum").textContent = n ? `Diese Woche: ${n} ${n === 1 ? "Menü" : "Menüs"} für ${euro.format(sum)}.` : "";
 }
 
 function renderWeeks() {
@@ -299,19 +397,20 @@ function renderWeeks() {
       el("h3", {}, label),
       el("div", { class: "days" }, days.map((day) => {
         const d = parseDate(day.date), t = times(day.date);
-        const ordered = active(day).length > 0;
-        const cls = [ordered && "ordered", t && now > t.end && "past"].filter(Boolean).join(" ");
+        const names = active(day).flatMap((o) => o.items.map((i) => dishName(i.name)));
+        const cls = [names.length && "ordered", t && now > t.end && "past"].filter(Boolean).join(" ");
         return el("button", {
           class: cls,
           "aria-pressed": String(day.date === state.current),
-          "aria-label": longDate(d) + (ordered ? ", bestellt" : ""),
-          onclick: () => { state.current = day.date; state.ask = null; render(); },
-        }, el("span", { class: "wd" }, shortWd(d)), el("span", { class: "num" }, String(d.getDate())), el("span", { class: "mark" }));
+          "aria-label": longDate(d) + (names.length ? ", bestellt: " + names.map((n) => n.no || n.name).join(", ") : ""),
+          onclick: () => { state.current = day.date; state.ask = null; renderWeeks(); renderDay(); },
+        }, el("span", { class: "wd" }, shortWd(d)), el("span", { class: "num" }, String(d.getDate())),
+           el("span", { class: "tag", "aria-hidden": "true" }, names.map((n) => n.no || "•").join("+")));
       })));
   }));
 }
 
-async function renderDay() {
+async function renderDay(force) {
   const date = state.current;
   const title = $("#day-title"), info = $("#day-info"), list = $("#dishes");
   if (!date) {
@@ -325,28 +424,27 @@ async function renderDay() {
   const t = times(date);
   const now = new Date();
   const canOrder = !!t && now < t.orderUntil;
-  const canCancel = !!t && now < t.cancelUntil && state.cfg?.allow_cancel !== false;
+  const canCancel = !!t && now < t.cancelUntil && state.meta.cfg.allow_cancel;
 
   title.textContent = longDate(parseDate(date));
-  const pickup = t ? `Abholung ${clock(t.start).replace(" Uhr", "")} bis ${clock(t.end)}.` : "";
+  const pickup = t ? `Abholung ${hhmm(t.start)} bis ${hhmm(t.end)} Uhr.` : "";
   info.replaceChildren();
   if (mine.length) {
-    const names = mine.flatMap((o) => o.items.map((i) => i.name)).join(", ");
-    info.append("Bestellt: ", el("strong", {}, names), ". ", pickup,
-      canCancel ? ` Stornieren bis ${relDay(t.cancelUntil)}, ${clock(t.cancelUntil)}.` : "");
+    info.append("Bestellt: ", el("strong", {}, mine.flatMap((o) => o.items.map((i) => fullName(i.name))).join(", ")), ". ", pickup,
+      canCancel ? ` Stornieren bis ${relDay(t.cancelUntil)}, ${hhmm(t.cancelUntil)} Uhr.` : "");
   } else if (!t) {
     info.append("An diesem Tag gibt es keine Abholung.");
   } else if (canOrder) {
-    info.append(`Bestellen bis ${relDay(t.orderUntil)}, ${clock(t.orderUntil)}. `, pickup);
+    info.append(`Bestellen bis ${relDay(t.orderUntil)}, ${hhmm(t.orderUntil)} Uhr. `, pickup);
   } else {
-    info.append(`Bestellschluss war um ${clock(t.orderUntil)}.`);
+    info.append(`Bestellschluss war um ${hhmm(t.orderUntil)} Uhr.`);
   }
 
-  let items;
-  if (!list.dataset.date || list.dataset.date !== date) list.replaceChildren(el("li", { class: "empty" }, "Wird geladen …"));
+  if (list.dataset.date !== date) list.replaceChildren(el("li", { class: "empty" }, "Wird geladen …"));
   list.dataset.date = date;
+  let items;
   try {
-    items = await menu(date);
+    items = await menu(date, force);
   } catch (x) {
     if (state.current !== date) return;
     list.replaceChildren(el("li", { class: "empty" }, x.message, " ",
@@ -354,27 +452,34 @@ async function renderDay() {
     return;
   }
   if (state.current !== date) return;
-  if (!items.length) { list.replaceChildren(el("li", { class: "empty" }, "Für diesen Tag gibt es noch kein Menü.")); return; }
 
-  list.replaceChildren(...items.map((it) => dishRow(it, { date, mine, canOrder, canCancel })));
+  const ctx = { date, mine, canOrder, canCancel };
+  const rows = items
+    .map((it) => ({ it, order: mine.find((o) => o.items.some((i) => i.article === it.id)) }))
+    .filter(({ it, order }) => !(settings.hideSoldOut && !order && isSoldOut(it)));
+  if (!items.length) list.replaceChildren(el("li", { class: "empty" }, "Für diesen Tag gibt es noch kein Menü."));
+  else if (!rows.length) list.replaceChildren(el("li", { class: "empty" }, "Alle Menüs sind ausverkauft."));
+  else list.replaceChildren(...rows.map(({ it, order }) => dishRow(it, order, ctx)));
   state.stamp = null;
 }
 
-function dishRow(it, { date, mine, canOrder, canCancel }) {
+const isSoldOut = (it) => it.amount_tracking && Number(it.available_amount) <= 0;
+
+function dishRow(it, order, { date, mine, canOrder, canCancel }) {
   const { no, name } = dishName(it.name);
-  const full = no ? `${no} ${name}` : name;
-  const order = mine.find((o) => o.items.some((i) => i.article === it.id));
-  const soldout = !order && it.amount_tracking && Number(it.available_amount) <= 0;
+  const full = fullName(it.name);
+  const soldout = !order && isSoldOut(it);
   const asking = state.ask && state.ask.id === it.id;
   const left = Number(it.available_amount);
+  const close = () => { state.ask = null; renderDay(); };
 
   let act;
   if (order) {
     if (asking && state.ask.kind === "cancel") {
       act = el("div", { class: "act ask" },
-        el("span", { class: "note" }, "Bestellung wirklich stornieren?"),
-        el("button", { class: "alarm primary", disabled: state.busy, onclick: () => cancel(order, full) }, state.busy ? "Wird storniert …" : "Ja, stornieren"),
-        el("button", { class: "quiet", disabled: state.busy, onclick: () => { state.ask = null; renderDay(); } }, "Behalten"));
+        el("span", { class: "note" }, state.busy ? "Wird storniert …" : "Stornieren?"),
+        el("button", { class: "alarm primary", disabled: state.busy, onclick: () => cancel(order, full) }, "Ja"),
+        el("button", { class: "quiet", disabled: state.busy, onclick: close }, "Nein"));
     } else {
       act = el("div", { class: "act" },
         el("span", { class: "note" }, "Bestellt"),
@@ -384,38 +489,45 @@ function dishRow(it, { date, mine, canOrder, canCancel }) {
     act = el("div", { class: "act" }, el("span", { class: "note" }, "Ausverkauft"));
   } else if (canOrder) {
     if (asking && state.ask.kind === "order") {
-      const other = mine.flatMap((o) => o.items.map((i) => dishName(i.name).no || dishName(i.name).name));
-      const q = other.length
-        ? `Du hast schon ${other.join(", ")} bestellt. ${full} zusätzlich bestellen?`
-        : `${euro.format(it.price)} werden vom Lohn abgezogen.`;
       act = el("div", { class: "act ask" },
-        el("span", { class: "note" }, q),
-        el("button", { class: "primary", disabled: state.busy, onclick: () => place(it, date, full) }, state.busy ? "Wird bestellt …" : "Ja, bestellen"),
-        el("button", { class: "quiet", disabled: state.busy, onclick: () => { state.ask = null; renderDay(); } }, "Abbrechen"));
+        el("span", { class: "note" }, state.busy ? "Wird bestellt …" : mine.length ? "Zusätzlich bestellen?" : `Für ${euro.format(it.price)} bestellen?`),
+        el("button", { class: "primary", disabled: state.busy, onclick: () => place(it, date, full) }, "Ja"),
+        el("button", { class: "quiet", disabled: state.busy, onclick: close }, "Nein"));
     } else {
+      const ask = () => {
+        if (settings.quickOrder && !mine.length) return place(it, date, full);
+        state.ask = { id: it.id, kind: "order" };
+        renderDay();
+      };
       act = el("div", { class: "act" },
         el("span", { class: "note" }, it.amount_tracking && left <= 30 ? `Noch ${left} ${left === 1 ? "Portion" : "Portionen"}` : ""),
-        el("button", { disabled: state.busy, onclick: () => { state.ask = { id: it.id, kind: "order" }; renderDay(); } }, "Bestellen"));
+        el("button", { disabled: state.busy, onclick: ask }, "Bestellen"));
     }
+  } else {
+    act = el("div", { class: "act" });
   }
 
   const cs = courses(it.description || "");
   return el("li", { class: ["dish", !no && "nonum", order && "ticket", soldout && "soldout", order && state.stamp === it.id && "stamp"].filter(Boolean).join(" ") },
-    no && el("div", { class: "no" }, no),
-    el("div", {},
-      el("h4", {}, el("span", {}, name), el("span", { class: "price" }, euro.format(it.price))),
-      cs.length > 0 && el("ul", {}, cs.map((c) => el("li", {}, c.de,
-        c.al && el("abbr", { title: "Allergene: " + [...c.al].map((k) => ALLERGENS[k] || k).join(", ") }, c.al)))),
-      act));
+    el("div", { class: "card" },
+      no && el("div", { class: "no" }, no),
+      el("div", {},
+        el("h4", {}, el("span", {}, name), el("span", { class: "price" }, euro.format(it.price))),
+        cs.length > 0 && el("ul", {}, cs.map((c) => el("li", { class: c.main ? "main" : null }, c.de,
+          c.al && el("abbr", { title: "Allergene: " + [...c.al].map((k) => ALLERGENS[k] || k).join(", ") }, c.al)))),
+        act)));
 }
 
 // ---------- Aktionen ----------
 async function place(it, date, name) {
   const t = times(date);
   if (!t || new Date() >= t.orderUntil) { toast("Der Bestellschluss für diesen Tag ist vorbei."); state.ask = null; return render(); }
-  state.busy = true; renderDay();
+  state.busy = true;
+  state.ask = { id: it.id, kind: "order" };
+  renderDay();
   const now = new Date().toISOString();
-  const u = state.user;
+  const u = state.meta.user;
+  let ok = false;
   try {
     await api("/user/orders/", {
       method: "POST",
@@ -433,38 +545,99 @@ async function place(it, date, name) {
         preorder: false, delivery_fee: 0, cash_box_table_name: null, take_away: false,
       }),
     });
+    ok = true;
     state.stamp = it.id;
     toast(`Bestellt: ${name} für ${longDate(parseDate(date))}.`);
   } catch (x) {
     toast(x.message);
   }
   state.busy = false; state.ask = null;
-  await refresh();
+  await refresh(ok ? date : null);
 }
 
 async function cancel(order, name) {
   state.busy = true; renderDay();
+  let ok = false;
   try {
     await api(`/user/orders/${order.id}/cancel/`, { method: "PATCH", body: "{}" });
+    ok = true;
     toast(`Storniert: ${name}.`);
   } catch (x) {
     toast(x.message);
   }
   state.busy = false; state.ask = null;
-  await refresh();
+  await refresh(ok ? state.current : null);
 }
 
-async function refresh() {
+// Nach einer Änderung: Tagesliste neu und den betroffenen Tag frisch laden (Portionen)
+async function refresh(changedDate) {
+  if (changedDate) store.del("menu." + changedDate);
   try { await loadDays(); } catch (x) { toast(x.message); render(); }
 }
 
-// Allergen-Legende
-$("#allergens").append(...Object.entries(ALLERGENS).flatMap(([k, v]) => [el("dt", {}, k), el("dd", {}, v)]));
+// ---------- Einstellungen ----------
+function saveSettings() { store.set("settings", settings); applySettings(); }
 
-// Beim Zurückkehren zur Seite neu laden (z. B. wenn der Plan für nächste Woche erscheint)
-document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible" && state.user && !state.busy && Date.now() - state.loadedAt > 60_000) refresh();
+$("#open-settings").addEventListener("click", () => {
+  const u = state.meta?.user;
+  if (u) {
+    const nr = (u.email.match(/-(\d+)@/) || [])[1];
+    const last = u.last_name ? u.last_name[0] + u.last_name.slice(1).toLowerCase() : "";
+    $("#account").replaceChildren(`${u.first_name} ${last}`.trim(), nr ? el("span", {}, `, Personalnummer ${nr}`) : "");
+  }
+  show("settings");
+});
+$("#close-settings").addEventListener("click", () => { show("main"); renderDay(); });
+
+for (const input of document.querySelectorAll("[data-setting].switch")) {
+  input.addEventListener("change", () => { settings[input.dataset.setting] = input.checked; saveSettings(); });
+}
+for (const seg of document.querySelectorAll(".seg[data-setting]")) {
+  seg.addEventListener("click", (e) => {
+    const b = e.target.closest("button[data-value]");
+    if (!b) return;
+    settings[seg.dataset.setting] = b.dataset.value;
+    saveSettings();
+  });
+}
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applySettings);
+
+$("#load-month").addEventListener("click", async (e) => {
+  const btn = e.currentTarget, out = $("#month-sum");
+  btn.disabled = true;
+  out.textContent = "Wird geladen …";
+  const now = new Date();
+  const first = new Date(now.getFullYear(), now.getMonth(), 1), lastDay = new Date(now.getFullYear(), now.getMonth() + 1, 0);
+  try {
+    const orders = (await all(`/user/orders/?start=${dayKey(first)}&end=${dayKey(lastDay)}`))
+      .filter((o) => o.venue === C.venue && !DEAD.includes(o.order_state));
+    const n = orders.reduce((s, o) => s + o.items.length, 0);
+    const sum = orders.reduce((s, o) => s + Number(o.total), 0);
+    const month = now.toLocaleDateString("de-AT", { month: "long" });
+    out.textContent = n ? `${month}: ${n} ${n === 1 ? "Menü" : "Menüs"} für ${euro.format(sum)}.` : `Im ${month} ist noch nichts bestellt.`;
+    btn.hidden = true;
+  } catch (x) {
+    out.textContent = x.message;
+    btn.disabled = false;
+  }
 });
 
+$("#clear-cache").addEventListener("click", async () => {
+  clearCache();
+  try {
+    state.meta = await loadMeta(true);
+    await loadDays();
+    toast("Zwischenspeicher geleert.");
+  } catch (x) { toast(x.message); }
+});
+
+$("#allergens").append(...Object.entries(ALLERGENS).flatMap(([k, v]) => [el("dt", {}, k), el("dd", {}, v)]));
+
+// Beim Zurückkehren zur Seite die Tagesliste auffrischen (z. B. wenn der Plan für nächste Woche erscheint)
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && state.meta && !state.busy && Date.now() - state.loadedAt > DAYS_TTL) refresh();
+});
+
+applySettings();
 if (state.token) start();
-else $("#login").hidden = false;
+else show("login");
