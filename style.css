@@ -1,88 +1,179 @@
-:root {
-  --bg: #f4f1ea;
-  --card: #fffdf8;
-  --ink: #1f1d1a;
-  --muted: #6f6a61;
-  --line: #e3ddd1;
-  --accent: #2f6b4f;
-  --accent-soft: #e3efe7;
-  --warn: #a8432f;
-  --r: 14px;
-  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  color: var(--ink);
-  background: var(--bg);
+@font-face {
+  font-family: "Big Shoulders";
+  src: url(fonts/big-shoulders.woff2) format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
 }
+@font-face {
+  font-family: "Schibsted";
+  src: url(fonts/schibsted.woff2) format("woff2");
+  font-weight: 400 900;
+  font-display: swap;
+}
+
+:root {
+  --tile: #e4eae5;     /* Fliesen der Kantine */
+  --paper: #fbfcfa;
+  --ink: #18233a;
+  --muted: #566173;
+  --rule: rgba(24, 35, 58, 0.14);
+  --ticket: #f3c43a;   /* Essensmarke */
+  --alarm: #b3261e;
+  --display: "Big Shoulders", "Arial Narrow", sans-serif;
+  --text: "Schibsted", system-ui, sans-serif;
+  color-scheme: light;
+}
+
 * { box-sizing: border-box; }
-body { margin: 0; }
-main { max-width: 640px; margin: 0 auto; padding: 24px 16px 64px; }
-h1 { font-size: 28px; letter-spacing: -0.02em; margin: 0; }
-.muted { color: var(--muted); margin: 4px 0 0; }
-.fine { color: var(--muted); font-size: 12px; margin-top: 24px; }
-.error { color: var(--warn); margin: 0; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--tile);
+  color: var(--ink);
+  font: 400 16px/1.45 var(--text);
+  padding: max(20px, env(safe-area-inset-top)) 20px max(48px, env(safe-area-inset-bottom));
+}
+section { max-width: 34rem; margin: 0 auto; }
 [hidden] { display: none !important; }
 
+h1, h2 { margin: 0; font-weight: 800; }
+.sign {
+  font-family: var(--display);
+  font-size: clamp(4.5rem, 22vw, 7rem);
+  line-height: .82;
+  letter-spacing: -0.01em;
+}
+.sign.small { font-size: 3rem; }
+.lede { margin: .5rem 0 0; color: var(--muted); }
+.fine { margin-top: 2.5rem; font-size: .8125rem; color: var(--muted); max-width: 26rem; }
+.error { color: var(--alarm); margin: 0; font-weight: 500; }
+
+/* Buttons */
 button {
-  font: inherit; font-weight: 600; border: 0; border-radius: 10px;
-  padding: 10px 16px; background: var(--accent); color: #fff; cursor: pointer;
+  font: 600 .9375rem/1 var(--text);
+  color: var(--ink);
+  background: none;
+  border: 1.5px solid var(--ink);
+  border-radius: 6px;
+  padding: .7rem 1rem;
+  cursor: pointer;
+  white-space: nowrap;
 }
-button:disabled { opacity: .45; cursor: default; }
-button.ghost { background: transparent; color: var(--muted); border: 1px solid var(--line); }
-button.danger { background: transparent; color: var(--warn); border: 1px solid currentColor; }
+button:disabled { opacity: .4; cursor: default; }
+button.primary { background: var(--ink); color: var(--paper); }
+button.quiet { border-color: transparent; color: var(--muted); padding-inline: .5rem; }
+button.alarm { color: var(--alarm); border-color: var(--alarm); }
+button.alarm.primary { background: var(--alarm); color: #fff; }
+:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
+button.primary:focus-visible { outline-color: var(--ticket); }
 
-/* login */
-#login { padding-top: 12vh; }
-#login form { display: grid; gap: 14px; margin-top: 28px; }
-label { display: grid; gap: 6px; font-size: 14px; color: var(--muted); }
-input {
-  font: inherit; font-size: 17px; padding: 12px 14px; color: var(--ink);
-  border: 1px solid var(--line); border-radius: 10px; background: var(--card);
+/* Login */
+#login { padding-top: 10vh; }
+#login form { display: grid; gap: .4rem; margin-top: 2.5rem; max-width: 22rem; }
+#login label { font-weight: 600; font-size: .875rem; margin-top: .6rem; }
+#login input {
+  font: 500 1.125rem var(--text);
+  color: var(--ink);
+  background: var(--paper);
+  border: 1.5px solid var(--rule);
+  border-radius: 6px;
+  padding: .75rem .85rem;
 }
-input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
-#login button { padding: 13px; margin-top: 4px; }
+#login input:focus { outline: none; border-color: var(--ink); }
+#login .error { margin-top: .6rem; }
+#login button { margin-top: 1.2rem; padding: .95rem; font-size: 1rem; }
 
-/* main */
-header { display: flex; justify-content: space-between; align-items: flex-start; }
-#days { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; margin: 24px 0 16px; }
-#days button {
-  background: var(--card); color: var(--ink); border: 1px solid var(--line);
-  padding: 10px 0 8px; display: grid; justify-items: center; gap: 2px; position: relative;
+/* Kopf */
+.top { display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; }
+
+/* Wochen und Tage */
+#weeks { margin: 2rem 0 0; display: grid; gap: 1.25rem; }
+.week h3 { margin: 0 0 .5rem; font: 600 .875rem var(--text); color: var(--muted); }
+.days { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
+.days button {
+  display: grid; justify-items: center; gap: .15rem;
+  padding: .55rem 0 .5rem;
+  border: 0;
+  background: var(--paper);
+  position: relative;
 }
-#days button .wd { font-size: 12px; color: var(--muted); font-weight: 500; }
-#days button .d { font-size: 19px; }
-#days button.on { background: var(--ink); color: var(--bg); border-color: var(--ink); }
-#days button.on .wd { color: inherit; opacity: .7; }
-#days button .dot { width: 6px; height: 6px; border-radius: 50%; background: transparent; }
-#days button.has .dot { background: var(--accent); }
-#days button.on.has .dot { background: #8fd1ae; }
+.days .wd { font: 500 .8125rem var(--text); color: var(--muted); }
+.days .num { font: 800 2rem/1 var(--display); }
+.days .mark { width: 22px; height: 5px; border-radius: 2px; background: transparent; }
+.days button.ordered .mark { background: var(--ticket); }
+.days button.past .num { opacity: .45; }
+.days button[aria-pressed="true"] { background: var(--ink); color: var(--paper); }
+.days button[aria-pressed="true"] .wd { color: inherit; opacity: .75; }
 
-#status { margin: 0 0 16px; color: var(--muted); font-size: 14px; min-height: 1.4em; }
-#status b { color: var(--ink); }
+/* Tag */
+#day { margin-top: 2.25rem; }
+#day-title { font: 800 2.375rem/1 var(--display); }
+#day-info { margin: .5rem 0 0; color: var(--muted); }
+#day-info strong { color: var(--ink); font-weight: 600; }
 
-#dishes { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+/* Gerichte */
+#dishes { list-style: none; margin: 1.5rem 0 0; padding: 0; border-top: 1.5px solid var(--ink); }
 .dish {
-  background: var(--card); border: 1px solid var(--line); border-radius: var(--r);
-  padding: 14px 16px; display: grid; gap: 10px;
+  display: grid;
+  grid-template-columns: 3.75rem 1fr;
+  column-gap: .75rem;
+  padding: 1.1rem 0 1.2rem;
+  border-bottom: 1px solid var(--rule);
 }
-.dish.mine { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); background: var(--accent-soft); }
-.dish.out { opacity: .55; }
-.dish .top { display: flex; align-items: baseline; gap: 10px; }
-.dish .code {
-  font-size: 12px; font-weight: 700; color: var(--accent); background: var(--accent-soft);
-  border-radius: 6px; padding: 2px 7px; flex: none;
+.dish .no { font: 800 2.5rem/.9 var(--display); padding-top: .1rem; }
+.dish.nonum { grid-template-columns: 1fr; }
+.dish.nonum.ticket::after { display: none; }
+.dish h4 { margin: 0; font-size: 1.0625rem; font-weight: 700; line-height: 1.25; display: flex; gap: .75rem; justify-content: space-between; }
+.dish .price { font-weight: 600; white-space: nowrap; }
+.dish ul { list-style: none; margin: .45rem 0 0; padding: 0; display: grid; gap: .2rem; }
+.dish li { color: var(--ink); }
+.dish abbr { text-decoration: none; font-size: .75rem; color: var(--muted); margin-left: .35rem; letter-spacing: .06em; cursor: help; }
+.dish .act { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .75rem; margin-top: .9rem; }
+.dish .note { font-size: .875rem; color: var(--muted); margin-right: auto; }
+.dish .act.ask .note { color: var(--ink); font-weight: 600; flex-basis: 100%; }
+.dish.soldout h4, .dish.soldout ul, .dish.soldout .no { opacity: .45; }
+
+/* Die Essensmarke: bestelltes Gericht */
+.dish.ticket {
+  --notch: 11px;
+  background:
+    radial-gradient(circle at 0 50%, var(--tile) var(--notch), transparent calc(var(--notch) + .5px)),
+    radial-gradient(circle at 100% 50%, var(--tile) var(--notch), transparent calc(var(--notch) + .5px)),
+    var(--ticket);
+  border-bottom: 0;
+  border-radius: 4px;
+  margin: .5rem -.75rem;
+  padding-inline: .75rem 1rem;
+  position: relative;
 }
-.dish.mine .code { background: var(--accent); color: #fff; }
-.dish h2 { font-size: 16px; margin: 0; flex: 1; }
-.dish .price { font-variant-numeric: tabular-nums; font-weight: 600; }
-.courses { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; }
-.courses li { line-height: 1.35; }
-.courses .en { display: block; font-size: 13px; color: var(--muted); }
-.courses .al { font-size: 11px; color: var(--muted); letter-spacing: .04em; margin-left: 4px; }
-.dish .foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-.dish .left { font-size: 13px; color: var(--muted); }
-.empty { color: var(--muted); text-align: center; padding: 40px 0; }
+.dish.ticket::after {   /* Perforation */
+  content: "";
+  position: absolute; top: .6rem; bottom: .6rem;
+  left: calc(.75rem + 3.75rem + .35rem);
+  border-left: 2px dashed rgba(24, 35, 58, .35);
+}
+.dish.ticket .note { color: var(--ink); font-weight: 600; }
+.dish.ticket abbr { color: rgba(24, 35, 58, .7); }
+.dish.stamp { animation: stamp .35s cubic-bezier(.2, 1.4, .4, 1); }
+@keyframes stamp { from { transform: scale(1.04) rotate(-.6deg); } to { transform: none; } }
+
+.empty { padding: 2rem 0; color: var(--muted); grid-column: 1 / -1; }
+
+/* Allergene */
+.legend { margin-top: 2.5rem; color: var(--muted); font-size: .875rem; }
+.legend summary { cursor: pointer; font-weight: 600; }
+.legend dl { display: grid; grid-template-columns: 1.5rem 1fr; gap: .2rem .5rem; margin: .75rem 0 0; }
+.legend dt { font-weight: 700; color: var(--ink); }
+.legend dd { margin: 0; }
 
 #toast {
-  position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%);
-  background: var(--ink); color: var(--bg); padding: 10px 16px; border-radius: 10px;
-  font-size: 14px; max-width: calc(100% - 32px);
+  position: fixed; left: 50%; bottom: max(20px, env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  width: max-content; max-width: calc(100% - 40px);
+  background: var(--ink); color: var(--paper);
+  padding: .8rem 1.1rem; border-radius: 6px; font-weight: 500;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dish.stamp { animation: none; }
 }
