@@ -34,7 +34,7 @@ const store = {
   del(k) { localStorage.removeItem("kantine." + k); },
 };
 
-const DEFAULTS = { allergens: true, hideSoldOut: false, quickOrder: false, theme: "auto", large: false };
+const DEFAULTS = { allergens: true, hideSoldOut: false, quickOrder: false, apprentice: false, theme: "auto", large: false };
 const settings = { ...DEFAULTS, ...store.get("settings", {}) };
 
 const state = {
@@ -50,6 +50,8 @@ const state = {
 
 // ---------- Format ----------
 const euro = new Intl.NumberFormat("de-AT", { style: "currency", currency: "EUR" });
+// Lehrlingspreis: nur Anzeige, Bessa verrechnet den Normalpreis
+const money = (v) => euro.format(settings.apprentice ? Number(v) / 2 : Number(v));
 const parseDate = (s) => { const [y, m, d] = s.split("-").map(Number); return new Date(y, m - 1, d); };
 const dayKey = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 const hhmm = (d) => d.toLocaleTimeString("de-AT", { hour: "2-digit", minute: "2-digit" });
@@ -377,7 +379,7 @@ function renderIntro() {
   const week = state.days.filter((d) => d.date >= from && d.date <= to).flatMap(active);
   const sum = week.reduce((s, o) => s + Number(o.total), 0);
   const n = week.reduce((s, o) => s + o.items.length, 0);
-  $("#week-sum").textContent = n ? `Diese Woche: ${n} ${n === 1 ? "Menü" : "Menüs"} für ${euro.format(sum)}.` : "";
+  $("#week-sum").textContent = n ? `Diese Woche: ${n} ${n === 1 ? "Menü" : "Menüs"} für ${money(sum)}.` : "";
 }
 
 function renderWeeks() {
@@ -490,7 +492,7 @@ function dishRow(it, order, { date, mine, canOrder, canCancel }) {
   } else if (canOrder) {
     if (asking && state.ask.kind === "order") {
       act = el("div", { class: "act ask" },
-        el("span", { class: "note" }, state.busy ? "Wird bestellt …" : mine.length ? "Zusätzlich bestellen?" : `Für ${euro.format(it.price)} bestellen?`),
+        el("span", { class: "note" }, state.busy ? "Wird bestellt …" : mine.length ? "Zusätzlich bestellen?" : `Für ${money(it.price)} bestellen?`),
         el("button", { class: "primary", disabled: state.busy, onclick: () => place(it, date, full) }, "Ja"),
         el("button", { class: "quiet", disabled: state.busy, onclick: close }, "Nein"));
     } else {
@@ -512,7 +514,7 @@ function dishRow(it, order, { date, mine, canOrder, canCancel }) {
     el("div", { class: "card" },
       no && el("div", { class: "no" }, no),
       el("div", {},
-        el("h4", {}, el("span", {}, name), el("span", { class: "price" }, euro.format(it.price))),
+        el("h4", {}, el("span", {}, name), el("span", { class: "price" }, money(it.price))),
         cs.length > 0 && el("ul", {}, cs.map((c) => el("li", { class: c.main ? "main" : null }, c.de,
           c.al && el("abbr", { title: "Allergene: " + [...c.al].map((k) => ALLERGENS[k] || k).join(", ") }, c.al)))),
         act)));
@@ -587,10 +589,10 @@ $("#open-settings").addEventListener("click", () => {
   }
   show("settings");
 });
-$("#close-settings").addEventListener("click", () => { show("main"); renderDay(); });
+$("#close-settings").addEventListener("click", () => { show("main"); renderIntro(); renderDay(); });
 
 for (const input of document.querySelectorAll("[data-setting].switch")) {
-  input.addEventListener("change", () => { settings[input.dataset.setting] = input.checked; saveSettings(); });
+  input.addEventListener("change", () => { settings[input.dataset.setting] = input.checked; saveSettings(); renderMonth(); });
 }
 for (const seg of document.querySelectorAll(".seg[data-setting]")) {
   seg.addEventListener("click", (e) => {
@@ -601,6 +603,13 @@ for (const seg of document.querySelectorAll(".seg[data-setting]")) {
   });
 }
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applySettings);
+
+let monthSum = null;
+function renderMonth() {
+  if (!monthSum) return;
+  const { n, sum, month } = monthSum;
+  $("#month-sum").textContent = n ? `${month}: ${n} ${n === 1 ? "Menü" : "Menüs"} für ${money(sum)}.` : `Im ${month} ist noch nichts bestellt.`;
+}
 
 $("#load-month").addEventListener("click", async (e) => {
   const btn = e.currentTarget, out = $("#month-sum");
@@ -613,8 +622,8 @@ $("#load-month").addEventListener("click", async (e) => {
       .filter((o) => o.venue === C.venue && !DEAD.includes(o.order_state));
     const n = orders.reduce((s, o) => s + o.items.length, 0);
     const sum = orders.reduce((s, o) => s + Number(o.total), 0);
-    const month = now.toLocaleDateString("de-AT", { month: "long" });
-    out.textContent = n ? `${month}: ${n} ${n === 1 ? "Menü" : "Menüs"} für ${euro.format(sum)}.` : `Im ${month} ist noch nichts bestellt.`;
+    monthSum = { n, sum, month: now.toLocaleDateString("de-AT", { month: "long" }) };
+    renderMonth();
     btn.hidden = true;
   } catch (x) {
     out.textContent = x.message;
