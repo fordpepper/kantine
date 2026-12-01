@@ -81,6 +81,11 @@
       <h2>Bestellen</h2>
       <label class="row"><span>Ohne Rückfrage bestellen<small>Stornieren fragt trotzdem nach.</small></span><input type="checkbox" class="switch" data-setting="quickOrder"></label>
       <label class="row"><span>Lehrlingspreis<small>Zeigt alle Preise zur Hälfte an.</small></span><input type="checkbox" class="switch" data-setting="apprentice"></label>
+      <div class="row" id="wait-row"><span>Warteliste prüfen<small>Ausverkaufte Menüs auf der Warteliste werden bestellt, sobald eine Portion frei wird. „Immer“ nutzt dafür einen Server, auch wenn die App zu ist.</small></span>
+        <div class="seg" role="radiogroup" aria-label="Warteliste prüfen" data-setting="waitMode">
+          <button role="radio" data-value="app">Bei offener App</button><button role="radio" data-value="server">Immer</button>
+        </div>
+      </div>
       <div class="row"><span>Diesen Monat<small id="month-sum">Bestellte Menüs und Betrag für die Lohnverrechnung.</small></span><button id="load-month">Anzeigen</button></div>
     </div>
 

@@ -34,7 +34,7 @@ const store = {
   del(k) { localStorage.removeItem("kantine." + k); },
 };
 
-const DEFAULTS = { allergens: true, hideSoldOut: false, quickOrder: false, apprentice: false, theme: "auto", large: false };
+const DEFAULTS = { allergens: true, hideSoldOut: false, quickOrder: false, apprentice: false, waitMode: "app", theme: "auto", large: false };
 const settings = { ...DEFAULTS, ...store.get("settings", {}) };
 
 const state = {
@@ -152,7 +152,8 @@ $("#login-form").addEventListener("submit", async (e) => {
   }
 });
 
-$("#logout").addEventListener("click", () => {
+$("#logout").addEventListener("click", async () => {
+  await Promise.all(waits().filter((w) => w.sid).map((w) => watcher("/watch/" + w.sid, { method: "DELETE" }).catch(() => {})));
   api("/auth/logout/", { method: "POST", body: "{}" }).catch(() => {});
   logout();
 });
@@ -166,6 +167,7 @@ function logout(msg) {
   state.meta = null;
   state.current = null;
   store.del("token");
+  store.del("wait");
   clearCache();
   show("login");
   const err = $("#login-error");
@@ -215,6 +217,7 @@ async function start() {
   try {
     state.meta = await loadMeta();
     await loadDays();
+    checkWaits();
   } catch (x) {
     if (!state.token) return;
     $("#day-info").textContent = x.message;
@@ -458,7 +461,7 @@ async function renderDay(force) {
   const ctx = { date, mine, canOrder, canCancel };
   const rows = items
     .map((it) => ({ it, order: mine.find((o) => o.items.some((i) => i.article === it.id)) }))
-    .filter(({ it, order }) => !(settings.hideSoldOut && !order && isSoldOut(it)));
+    .filter(({ it, order }) => !(settings.hideSoldOut && !order && isSoldOut(it) && !waitFor(date, it.id)));
   if (!items.length) list.replaceChildren(el("li", { class: "empty" }, "Für diesen Tag gibt es noch kein Menü."));
   else if (!rows.length) list.replaceChildren(el("li", { class: "empty" }, "Alle Menüs sind ausverkauft."));
   else list.replaceChildren(...rows.map(({ it, order }) => dishRow(it, order, ctx)));
@@ -487,6 +490,15 @@ function dishRow(it, order, { date, mine, canOrder, canCancel }) {
         el("span", { class: "note" }, "Bestellt"),
         canCancel && el("button", { class: "alarm", disabled: state.busy, onclick: () => { state.ask = { id: it.id, kind: "cancel" }; renderDay(); } }, "Stornieren"));
     }
+  } else if (soldout && canOrder) {
+    const w = waitFor(date, it.id);
+    act = w
+      ? el("div", { class: "act" },
+        el("span", { class: "note wait" }, "Auf der Warteliste"),
+        el("button", { class: "quiet", onclick: () => unwait(w) }, "Entfernen"))
+      : el("div", { class: "act" },
+        el("span", { class: "note" }, "Ausverkauft"),
+        el("button", { title: "Bestellen, sobald eine Portion frei wird", onclick: () => addWait(it, date, full) }, "Auf Warteliste"));
   } else if (soldout) {
     act = el("div", { class: "act" }, el("span", { class: "note" }, "Ausverkauft"));
   } else if (canOrder) {
@@ -521,32 +533,33 @@ function dishRow(it, order, { date, mine, canOrder, canCancel }) {
 }
 
 // ---------- Aktionen ----------
+function orderBody(it, t) {
+  const now = new Date().toISOString();
+  const u = state.meta.user;
+  return {
+    uuid: crypto.randomUUID(), created: now, updated: now,
+    order_type: CANTEEN,
+    items: [{
+      article: it.id, course_group: null, modifiers: [], uuid: crypto.randomUUID(),
+      name: it.name, description: it.description, price: String(it.price),
+      amount: 1, vat: String(it.vat), comment: "",
+    }],
+    table: null, total: Number(it.price), tip: 0, currency: "EUR", venue: C.venue,
+    states: [], order_state: 1, date: t.start.toISOString(), payment_method: "payroll",
+    customer: { first_name: u.first_name, last_name: u.last_name, email: u.email, newsletter: false },
+    preorder: false, delivery_fee: 0, cash_box_table_name: null, take_away: false,
+  };
+}
+
 async function place(it, date, name) {
   const t = times(date);
   if (!t || new Date() >= t.orderUntil) { toast("Der Bestellschluss für diesen Tag ist vorbei."); state.ask = null; return render(); }
   state.busy = true;
   state.ask = { id: it.id, kind: "order" };
   renderDay();
-  const now = new Date().toISOString();
-  const u = state.meta.user;
   let ok = false;
   try {
-    await api("/user/orders/", {
-      method: "POST",
-      body: JSON.stringify({
-        uuid: crypto.randomUUID(), created: now, updated: now,
-        order_type: CANTEEN,
-        items: [{
-          article: it.id, course_group: null, modifiers: [], uuid: crypto.randomUUID(),
-          name: it.name, description: it.description, price: String(it.price),
-          amount: 1, vat: String(it.vat), comment: "",
-        }],
-        table: null, total: Number(it.price), tip: 0, currency: "EUR", venue: C.venue,
-        states: [], order_state: 1, date: t.start.toISOString(), payment_method: "payroll",
-        customer: { first_name: u.first_name, last_name: u.last_name, email: u.email, newsletter: false },
-        preorder: false, delivery_fee: 0, cash_box_table_name: null, take_away: false,
-      }),
-    });
+    await api("/user/orders/", { method: "POST", body: JSON.stringify(orderBody(it, t)) });
     ok = true;
     state.stamp = it.id;
     toast(`Bestellt: ${name} für ${longDate(parseDate(date))}.`);
@@ -577,6 +590,144 @@ async function refresh(changedDate) {
   try { await loadDays(); } catch (x) { toast(x.message); render(); }
 }
 
+// ---------- Warteliste ----------
+// Ausverkaufte Menüs vormerken und bestellen, sobald wieder eine Portion frei ist.
+// "app": diese Seite prüft alle 30 s, solange sie offen ist.
+// "server": der Warteliste-Worker prüft auch bei geschlossener App (er bekommt dafür den Token).
+const WAIT_EVERY = 30e3;
+const waits = () => store.get("wait", []);
+const setWaits = (ws) => store.set("wait", ws);
+const waitFor = (date, article) => waits().find((w) => w.date === date && w.article === article);
+const serverMode = () => !!C.watcher && settings.waitMode === "server";
+
+async function watcher(path, opts = {}) {
+  const headers = { Authorization: "Token " + state.token };
+  if (opts.body) headers["Content-Type"] = "application/json";
+  let res;
+  try {
+    res = await fetch(C.watcher.replace(/\/$/, "") + path, { ...opts, headers });
+  } catch {
+    throw new ApiError("Der Warteliste-Server ist nicht erreichbar.");
+  }
+  const data = res.status === 204 ? null : await res.json().catch(() => null);
+  if (!res.ok) throw new ApiError(serverText(data) || `Warteliste: Fehler ${res.status}.`);
+  return data;
+}
+
+async function register(w) {
+  const t = times(w.date);
+  const it = (await menu(w.date)).find((i) => i.id === w.article);
+  if (!t || !it) throw new ApiError("Das Menü gibt es nicht mehr.");
+  const r = await watcher("/watch", { method: "POST", body: JSON.stringify({ date: w.date, article: w.article, name: w.name, until: w.until, body: orderBody(it, t) }) });
+  return r.id;
+}
+
+async function addWait(it, date, name) {
+  const t = times(date);
+  if (!t || Date.now() >= t.orderUntil) return toast("Der Bestellschluss für diesen Tag ist vorbei.");
+  const w = { date, article: it.id, name, until: +t.orderUntil };
+  if (serverMode()) {
+    try { w.sid = await register(w); } catch (x) { return toast(x.message); }
+  }
+  setWaits([...waits(), w]);
+  toast(`Auf der Warteliste: ${name}. Bestellt wird, sobald eine Portion frei ist.`);
+  renderDay();
+  scheduleWaits();
+}
+
+function unwait(w, quiet) {
+  setWaits(waits().filter((x) => !(x.date === w.date && x.article === w.article)));
+  if (w.sid) watcher("/watch/" + w.sid, { method: "DELETE" }).catch(() => {});
+  if (!quiet) renderDay();
+}
+
+const ordered = (date, article) => active(state.days.find((d) => d.date === date)).some((o) => o.items.some((i) => i.article === article));
+
+// Nur-App-Modus: selbst nachsehen und bestellen
+async function checkLocal() {
+  let changed = false;
+  const byDate = new Map();
+  for (const w of waits().filter((x) => !x.sid)) byDate.set(w.date, [...(byDate.get(w.date) || []), w]);
+  for (const [date, ws] of byDate) {
+    const t = times(date);
+    const live = ws.filter((w) => {
+      if (Date.now() < w.until && !ordered(date, w.article)) return true;
+      unwait(w, true);
+      if (Date.now() >= w.until) toast(`Warteliste: Für ${w.name} ist der Bestellschluss vorbei.`);
+      changed = true;
+      return false;
+    });
+    if (!live.length || !t) continue;
+    const items = await menu(date, true);
+    for (const w of live) {
+      const it = items.find((i) => i.id === w.article);
+      if (!it) { unwait(w, true); changed = true; continue; }
+      if (isSoldOut(it)) continue;
+      try {
+        await api("/user/orders/", { method: "POST", body: JSON.stringify(orderBody(it, t)) });
+        toast(`Von der Warteliste bestellt: ${w.name} für ${longDate(parseDate(date))}.`);
+        state.stamp = it.id;
+      } catch (x) {
+        toast(`Warteliste: ${w.name} konnte nicht bestellt werden. ${x.message}`);
+      }
+      unwait(w, true);
+      changed = true;
+      store.del("menu." + date);
+    }
+  }
+  return changed;
+}
+
+// Server-Modus: Ergebnisse abholen
+async function checkServer() {
+  const mine = waits().filter((w) => w.sid);
+  if (!mine.length) return false;
+  const list = await watcher("/watch");
+  let changed = false;
+  for (const w of mine) {
+    const s = list.find((x) => x.id === w.sid);
+    if (s && s.status === "waiting") continue;
+    if (s?.status === "ordered") toast(`Von der Warteliste bestellt: ${w.name} für ${longDate(parseDate(w.date))}.`);
+    else if (s?.status === "expired") toast(`Warteliste: Für ${w.name} ist der Bestellschluss vorbei.`);
+    else if (s?.status === "failed") toast(`Warteliste: ${w.name} konnte nicht bestellt werden. ${s.msg}`);
+    unwait(w, true);
+    store.del("menu." + w.date);
+    changed = true;
+  }
+  return changed;
+}
+
+let waitTimer = null, waitBusy = false;
+async function checkWaits() {
+  if (waitBusy || state.busy || !state.token || !state.meta || document.visibilityState !== "visible") return;
+  waitBusy = true;
+  try {
+    const a = await checkLocal();
+    const b = await checkServer().catch(() => false);
+    if (a || b) await refresh();
+  } catch {}
+  waitBusy = false;
+  scheduleWaits();
+}
+function scheduleWaits() {
+  clearTimeout(waitTimer);
+  waitTimer = waits().length ? setTimeout(checkWaits, WAIT_EVERY) : null;
+}
+
+// Moduswechsel: Wünsche zum Server bringen oder von dort zurückholen
+async function moveWaits() {
+  const ws = waits();
+  for (const w of ws) {
+    if (serverMode() && !w.sid) {
+      try { w.sid = await register(w); } catch (x) { toast(x.message); }
+    } else if (!serverMode() && w.sid) {
+      watcher("/watch/" + w.sid, { method: "DELETE" }).catch(() => {});
+      delete w.sid;
+    }
+  }
+  setWaits(ws);
+}
+
 // ---------- Einstellungen ----------
 function saveSettings() { store.set("settings", settings); applySettings(); }
 
@@ -600,6 +751,7 @@ for (const seg of document.querySelectorAll(".seg[data-setting]")) {
     if (!b) return;
     settings[seg.dataset.setting] = b.dataset.value;
     saveSettings();
+    if (seg.dataset.setting === "waitMode") moveWaits();
   });
 }
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applySettings);
@@ -644,9 +796,12 @@ $("#allergens").append(...Object.entries(ALLERGENS).flatMap(([k, v]) => [el("dt"
 
 // Beim Zurückkehren zur Seite die Tagesliste auffrischen (z. B. wenn der Plan für nächste Woche erscheint)
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible" && state.meta && !state.busy && Date.now() - state.loadedAt > DAYS_TTL) refresh();
+  if (document.visibilityState !== "visible") return;
+  if (state.meta && !state.busy && Date.now() - state.loadedAt > DAYS_TTL) refresh();
+  checkWaits();
 });
 
 applySettings();
+$("#wait-row").hidden = !C.watcher;
 if (state.token) start();
 else show("login");

@@ -173,6 +173,7 @@ button.icon { border: 0; padding: .5rem; color: var(--ink); margin: -.25rem -.5r
 .dish .note { font-size: .875rem; color: var(--muted); margin-right: auto; min-width: 0; }
 .dish .act.ask { gap: .35rem; }
 .dish .act.ask .note { color: inherit; font-weight: 600; font-size: .8125rem; line-height: 1.15; }
+.dish .note.wait { color: var(--ink); font-weight: 600; }
 .dish .act.ask button.quiet { padding-inline: .5rem; }
 .dish.soldout h4, .dish.soldout ul, .dish.soldout .no { opacity: .45; }
 
